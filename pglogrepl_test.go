@@ -153,6 +153,46 @@ func TestCreateReplicationSlot(t *testing.T) {
 	assert.Equal(t, outputPlugin, result.OutputPlugin)
 }
 
+func TestCreateReplicationSlotFailover(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	conn, err := pgconn.Connect(ctx, os.Getenv("PGLOGREPL_TEST_CONN_STRING"))
+	require.NoError(t, err)
+	defer closeConn(t, conn)
+
+	results, err := conn.Exec(ctx, "SHOW server_version_num").ReadAll()
+	require.NoError(t, err)
+	version, err := strconv.Atoi(string(results[0].Rows[0][0]))
+	require.NoError(t, err)
+	if version < 170000 {
+		t.Skip("logical replication slot failover requires PostgreSQL 17 or later")
+	}
+
+	const name = "pglogrepl_failover_test"
+	result, err := pglogrepl.CreateReplicationSlot(ctx, conn, name, outputPlugin, pglogrepl.CreateReplicationSlotOptions{
+		SnapshotAction: "NOEXPORT_SNAPSHOT",
+		Failover:       true,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		// Cleanup runs after this test's context and connection have closed.
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		cleanupConn, err := pgconn.Connect(cleanupCtx, os.Getenv("PGLOGREPL_TEST_CONN_STRING"))
+		require.NoError(t, err)
+		defer closeConn(t, cleanupConn)
+		require.NoError(t, pglogrepl.DropReplicationSlot(cleanupCtx, cleanupConn, name, pglogrepl.DropReplicationSlotOptions{}))
+	})
+	assert.Equal(t, name, result.SlotName)
+	assert.Empty(t, result.SnapshotName)
+
+	results, err = conn.Exec(ctx, "SELECT failover FROM pg_replication_slots WHERE slot_name = '"+name+"'").ReadAll()
+	require.NoError(t, err)
+	require.Len(t, results[0].Rows, 1)
+	assert.Equal(t, "t", string(results[0].Rows[0][0]))
+}
+
 func TestDropReplicationSlot(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second*5)
 	defer cancel()
