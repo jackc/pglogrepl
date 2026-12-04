@@ -204,6 +204,10 @@ type CreateReplicationSlotOptions struct {
 	Temporary      bool
 	SnapshotAction string
 	Mode           ReplicationMode
+
+	// Failover enables synchronization of a permanent logical slot to standbys (PostgreSQL 17 and later).
+	// When set, SnapshotAction must be empty, EXPORT_SNAPSHOT, NOEXPORT_SNAPSHOT, or USE_SNAPSHOT.
+	Failover bool
 }
 
 // CreateReplicationSlotResult is the parsed results the CREATE_REPLICATION_SLOT command.
@@ -226,7 +230,28 @@ func CreateReplicationSlot(
 	if options.Temporary {
 		temporaryString = "TEMPORARY"
 	}
-	sql := fmt.Sprintf("CREATE_REPLICATION_SLOT %s %s %s %s %s", slotName, temporaryString, options.Mode, outputPlugin, options.SnapshotAction)
+	snapshotAction := options.SnapshotAction
+	if options.Failover {
+		if options.Mode != LogicalReplication {
+			return CreateReplicationSlotResult{}, fmt.Errorf("failover requires a logical replication slot")
+		}
+
+		// FAILOVER uses the parenthesized syntax, so translate the legacy snapshot keywords.
+		switch strings.ToUpper(strings.TrimSpace(snapshotAction)) {
+		case "":
+			snapshotAction = "(FAILOVER true)"
+		case "EXPORT_SNAPSHOT":
+			snapshotAction = "(SNAPSHOT 'export', FAILOVER true)"
+		case "NOEXPORT_SNAPSHOT":
+			snapshotAction = "(SNAPSHOT 'nothing', FAILOVER true)"
+		case "USE_SNAPSHOT":
+			snapshotAction = "(SNAPSHOT 'use', FAILOVER true)"
+		default:
+			return CreateReplicationSlotResult{}, fmt.Errorf("unsupported snapshot action %q with failover", snapshotAction)
+		}
+	}
+
+	sql := fmt.Sprintf("CREATE_REPLICATION_SLOT %s %s %s %s %s", slotName, temporaryString, options.Mode, outputPlugin, snapshotAction)
 	return ParseCreateReplicationSlot(conn.Exec(ctx, sql))
 }
 
