@@ -519,6 +519,59 @@ func TestBaseBackupIncremental(t *testing.T) {
 	}
 }
 
+func TestBaseBackupTablespaceSize(t *testing.T) {
+	// base backup test could take a long time. Therefore it can be disabled.
+	envSkipTest := os.Getenv("PGLOGREPL_SKIP_BASE_BACKUP")
+	if envSkipTest != "" {
+		skipTest, err := strconv.ParseBool(envSkipTest)
+		require.NoError(t, err)
+		if skipTest {
+			t.Skip("PGLOGREPL_SKIP_BASE_BACKUP=true, skipping base backup test")
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	sqlConn, err := pgconn.Connect(ctx, os.Getenv("PGLOGREPL_TEST_CONN_STRING"))
+	require.NoError(t, err)
+	defer closeConn(t, sqlConn)
+
+	serverVersion, err := serverMajorVersion(sqlConn)
+	require.NoError(t, err)
+	if serverVersion < 16 {
+		t.Skip("BASE_BACKUP does not list in-place tablespaces before PG16")
+	}
+	if sqlConn.ParameterStatus("is_superuser") != "on" {
+		t.Skip("creating a tablespace needs a superuser")
+	}
+
+	exec := func(sql string) {
+		// A context of its own, so that the deferred drops still run if the test's context has expired.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_, err := sqlConn.Exec(ctx, sql).ReadAll()
+		require.NoError(t, err)
+	}
+
+	// An in-place tablespace needs no directory to be prepared on the server.
+	exec("SET allow_in_place_tablespaces = true")
+	exec("CREATE TABLESPACE pglogrepl_test_tbs LOCATION ''")
+	defer exec("DROP TABLESPACE pglogrepl_test_tbs")
+	exec("CREATE TABLE pglogrepl_test_tbs_data TABLESPACE pglogrepl_test_tbs AS SELECT repeat('x', 1000) FROM generate_series(1, 1000)")
+	defer exec("DROP TABLE pglogrepl_test_tbs_data")
+
+	conn, err := pgconn.Connect(ctx, os.Getenv("PGLOGREPL_TEST_CONN_STRING"))
+	require.NoError(t, err)
+	defer closeConn(t, conn)
+
+	res, err := pglogrepl.StartBaseBackup(ctx, conn, pglogrepl.BaseBackupOptions{Progress: true, Fast: true})
+	require.NoError(t, err)
+	require.Len(t, res.Tablespaces, 1)
+	// Size is in kilobytes and the table is about 1.5 MB.
+	require.InDelta(t, 1500, res.Tablespaces[0].Size, 500)
+}
+
 func TestSendStandbyStatusUpdate(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second*5)
 	defer cancel()

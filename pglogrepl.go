@@ -493,7 +493,7 @@ func (bbo BaseBackupOptions) sql(serverVersion int) string {
 type BaseBackupTablespace struct {
 	OID      int32
 	Location string
-	Size     int8
+	Size     int
 }
 
 // BaseBackupResult will hold the return values  of the BaseBackup command
@@ -636,7 +636,7 @@ func getTableSpaceInfo(ctx context.Context, conn *pgconn.PgConn) (tbss []BaseBac
 				if err != nil {
 					return tbss, 0, fmt.Errorf("cannot convert size to int: %s", colData)
 				}
-				tbs.Size = int8(size)
+				tbs.Size = size
 			}
 			tbss = append(tbss, tbs)
 		case *pgproto3.CommandComplete:
